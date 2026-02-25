@@ -19,7 +19,6 @@ data "coder_workspace" "me" {}
 resource "coder_agent" "main" {
   arch = data.coder_provisioner.me.arch
   os   = "linux"
-  startup_script_behavior = "non-blocking"
 }
 
 resource "docker_network" "workspace" {
@@ -70,7 +69,7 @@ resource "docker_container" "ubuntu" {
   ]
 
   networks_advanced {
-    name = docker_network.workspace.name
+    name    = docker_network.workspace.name
   }
 
   volumes {
@@ -94,19 +93,48 @@ resource "docker_container" "php" {
 }
 
 resource "docker_container" "mariadb" {
-  count = data.coder_workspace.me.start_count
-  name  = "coder-mariadb-${data.coder_workspace.me.id}"
-  image = "mariadb:lts"
+  count        = data.coder_workspace.me.start_count
+  name         = "coder-mariadb-${data.coder_workspace.me.id}"
+  image        = "mariadb:lts"
   network_mode = "container:${one(docker_container.ubuntu).name}"
   env = [
     "MARIADB_ROOT_PASSWORD=root",
-    "MARIADB_DATABASE=mariadb",
+    "MARIADB_DATABASE=php-dev",
   ]
 
   volumes {
     volume_name    = docker_volume.mariadb.name
     container_path = "/var/lib/mysql"
   }
+}
+
+resource "docker_container" "phpmyadmin" {
+  count = data.coder_workspace.me.start_count
+  name  = "coder-phpmyadmin-${data.coder_workspace.me.id}"
+  image = "phpmyadmin:latest"
+
+  networks_advanced {
+    name    = docker_network.workspace.name
+  }
+
+  env = [
+    "PMA_ARBITRARY=1",
+    "PMA_HOST=${one(docker_container.ubuntu).name}",
+    "PMA_USER=root",
+    "PMA_PASSWORD=root",
+  ]
+}
+
+resource "docker_container" "proxy" {
+  count        = data.coder_workspace.me.start_count
+  name         = "coder-proxy-${data.coder_workspace.me.id}"
+  image        = "alpine/socat"
+  network_mode = "container:${one(docker_container.ubuntu).name}"
+  depends_on = [
+    docker_container.ubuntu,
+    docker_container.phpmyadmin
+  ]
+  command = ["tcp-listen:8081,fork,reuseaddr", "tcp:${one(docker_container.phpmyadmin).name}:80"]
 }
 
 resource "coder_app" "apache" {
@@ -125,6 +153,27 @@ resource "coder_app" "apache" {
 
   healthcheck {
     url       = "http://localhost:80/"
+    interval  = 5
+    threshold = 6
+  }
+}
+
+resource "coder_app" "phpmyadmin" {
+  agent_id     = coder_agent.main.id
+  slug         = "phpmyadmin"
+  display_name = "phpMyAdmin"
+  icon         = "https://upload.wikimedia.org/wikipedia/commons/9/95/PhpMyAdmin_logo.png"
+  url          = "http://localhost:8081/"
+  subdomain    = true
+  share        = "owner"
+  order        = 4
+  depends_on = [
+    docker_container.mariadb,
+    docker_container.phpmyadmin,
+  ]
+
+  healthcheck {
+    url       = "http://localhost:8081/"
     interval  = 5
     threshold = 6
   }
